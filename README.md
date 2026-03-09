@@ -1,47 +1,63 @@
-# makemore WaveNet - Diagnostic Recommendations
+# makemore
 
-**Current Performance**: 1.97 test loss (target: 1.993) ✓
+A character-level name generation model using a WaveNet-style hierarchical architecture, inspired by Andrej Karpathy's makemore series.
 
-## Issue 1: Logits Distribution (mean=-3.0, std=3.5)
+## Overview
 
-### Recommendations:
+makemore trains a neural network on a dataset of ~32,000 names and learns to generate new, plausible-sounding names character by character. It uses a hierarchical MLP that progressively fuses character context in a tree structure, similar to WaveNet's dilated convolutions.
 
-1. Xavier/Glorot initialization for final output layer: `std = sqrt(2 / (fan_in + fan_out))`
-2. Layer-Sequential Unit-Variance (LSUV) initialization - normalize layer outputs to variance=1
-3. Logit normalization: `logits / ||logits||_2 * target_norm` (Wei et al. 2022)
-4. Initialize output bias to log(character_frequencies)
+## Architecture
 
-## Issue 2: Update Ratios Too Small (-5.0, target: -3.0)
+The model processes an 8-character context window through 3 hierarchical layers, halving the sequence at each step:
 
-### Recommendations:
+```
+[8 chars] -> embed -> [8, embed_dim]
+  -> flatten(2) -> Linear -> BatchNorm -> LeakyReLU  # bigrams   [4, hidden]
+  -> flatten(2) -> Linear -> BatchNorm -> LeakyReLU  # 4-grams   [2, hidden]
+  -> flatten(2) -> Linear -> BatchNorm -> LeakyReLU  # 8-grams   [1, hidden]
+  -> Linear -> [vocab_size]
+```
 
-1. Learning rate warmup: start 1e-5, ramp to 0.0003 over first 10% epochs
-2. Cosine annealing decay after warmup
-3. Cyclical learning rate: oscillate between 0.0001 and 0.001 (Smith 2017)
-4. Try AdamW optimizer instead of Adam
-5. Explicit gradient clipping: `clip_grad_norm_(parameters, max_norm=1.0)`
+Each `flatten_consecutive(2)` step pairs adjacent representations before projecting, allowing the model to build hierarchical n-gram features rather than flattening all context at once.
 
-**Note**: lr=0.0003 already tested best in hyperparameter search. Changes should be incremental.
+## Results
 
-## Issue 3: Vanishing Gradients in BatchNorm Biases (~10^-9)
+- **Test loss**: 1.97 (cross-entropy)
+- Best hyperparameters found via search: `lr=0.0003`, `hidden_dim=256`, `embed_dim=64`, `block_size=8`
 
-### Recommendations:
+## Project Structure
 
-1. Replace BatchNorm with LayerNorm (Ba et al. 2016)
-2. Add residual connections: `output = layer(input) + input`
-3. Per-layer learning rate scaling - higher lr for layers with small gradients
-4. Monitor gradient norms per layer during training
+```
+makemore/
+├── model.py        # MakemoreNeuralNetwork (WaveNet-style MLP)
+├── data.py         # Name loading, train/val/test split, MakemoreDataset
+├── training.py     # train(), evaluate(), generate(), calculate_initial_loss()
+├── utils.py        # save_model(), load_model(), hyperparameter_search()
+├── diagnostics.py  # TrainingDiagnostics — update ratios, activations, gradients
+├── config.py       # Device detection (MPS / CUDA / CPU)
+├── main.py         # Full training pipeline
+└── names.txt       # ~32k training names
+```
 
-**Note**: May not be critical since model already achieves target performance.
+## Usage
 
----
+```bash
+# Install dependencies
+uv sync
 
-## Research Sources:
+# Run full training pipeline (hyperparameter search + final training + name generation)
+python main.py
+```
 
-- Glorot & Bengio (2010) - Xavier initialization
-- Mishkin & Matas (2016) - LSUV initialization
-- Wei et al. (2022) - Logit normalization
-- Smith (2017) - Cyclical learning rates
-- Ba et al. (2016) - Layer normalization
-- He et al. (2016) - Residual connections
-- Pascanu et al. (2013) - Gradient clipping
+The pipeline will:
+1. Run a hyperparameter search over hidden dims and learning rates
+2. Train a final model with the best params and full diagnostics
+3. Save the model to `makemore_model.pt`
+4. Save diagnostic plots to `diagnostics/`
+5. Print generated names
+
+## Dependencies
+
+- Python 3.13+
+- PyTorch 2.10+
+- NumPy, scikit-learn, matplotlib
